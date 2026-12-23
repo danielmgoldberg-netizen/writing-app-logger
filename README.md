@@ -19,4 +19,4 @@ Settings are Vercel environment variables (Settings > Environment Variables, the
 - **Moving the spreadsheet to another Drive folder:** nothing to change (the file ID stays the same).
 - Health check: open `/api/log` or `/api/log-a2` in a browser. It writes nothing.
 
-The Apps Script code is in `apps-script/Code.gs`. Tabs: Pre-Basic, A2 Economics, A2 Business.
+The Apps Script code is in `apps-script/Code.gs`. Tabs: Pre-Basic, A2 Economics, A2 Business, A2 Communications.

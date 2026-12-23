@@ -20,7 +20,8 @@ const TAB_FOR_APP = {
   "main-idea":    "Pre-Basic",
   "opinion":      "Pre-Basic",
   "a2-economics": "A2 Economics",
-  "a2-business":  "A2 Business"
+  "a2-business":  "A2 Business",
+  "a2-communications": "A2 Communications"
 };
 const DEFAULT_TAB = "Other";
 
