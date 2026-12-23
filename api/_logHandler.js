@@ -1,31 +1,16 @@
 // Shared logic for /api/log and /api/log-a2.
 // (Files starting with "_" in /api are not exposed as endpoints by Vercel.)
 //
-// WHERE RECORDS GO is controlled by Vercel environment variables, so switching
-// or rolling back needs no code change, only an env edit + redeploy:
+// Every record goes to the Google Sheet, and only there. Settings (Vercel env):
 //
-//   LOG_TARGET          "airtable" (default) | "sheets" | "both"
 //   SHEETS_WEBHOOK_URL  the Apps Script web app URL (ends in /exec)
 //   SHEETS_SECRET       shared secret, must match SECRET in the Apps Script
 //
-// In "sheets" mode, if the Sheet write fails the record falls back to Airtable,
-// so a broken Sheet never loses a student session.
-// ROLLBACK: set LOG_TARGET=airtable (or delete it) and redeploy.
+// A failed write is retried. If every try fails, the record is printed to the
+// Vercel function log (search "UNSAVED RECORD") so it can be added by hand.
 
-const FIELDS = ["Student Name", "Teacher", "Timestamp", "App", "Text Title", "Attempts", "Score", "Max Score"];
-
-async function writeAirtable({ token, baseId, tableId }, record) {
-  if (!token || !baseId || !tableId) throw new Error("Airtable not configured");
-  const response = await fetch(`https://api.airtable.com/v0/${baseId}/${tableId}`, {
-    method: "POST",
-    headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ records: [{ fields: record }] })
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(`Airtable ${response.status}: ${JSON.stringify(data).slice(0, 200)}`);
-  }
-}
+const RETRY_DELAYS_MS = [1000, 3000];
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function writeSheets(record) {
   const url = process.env.SHEETS_WEBHOOK_URL;
@@ -44,7 +29,22 @@ async function writeSheets(record) {
   if (!response.ok || !data.ok) throw new Error(`Sheets: ${data.error || text.slice(0, 200)}`);
 }
 
-export function makeLogHandler({ baseEnv, tableEnv, submissionMax }) {
+async function writeWithRetry(record) {
+  for (let i = 0; ; i++) {
+    try {
+      return await writeSheets(record);
+    } catch (e) {
+      console.error(`Sheets write failed (try ${i + 1}):`, e.message);
+      if (i >= RETRY_DELAYS_MS.length) {
+        console.error("UNSAVED RECORD", JSON.stringify(record));
+        throw e;
+      }
+      await wait(RETRY_DELAYS_MS[i]);
+    }
+  }
+}
+
+export function makeLogHandler({ submissionMax }) {
   return async function handler(req, res) {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS, GET");
@@ -52,20 +52,12 @@ export function makeLogHandler({ baseEnv, tableEnv, submissionMax }) {
 
     if (req.method === "OPTIONS") return res.status(200).end();
 
-    const airtable = {
-      token:   process.env.AIRTABLE_TOKEN,
-      baseId:  process.env[baseEnv],
-      tableId: process.env[tableEnv]
-    };
-    const target = (process.env.LOG_TARGET || "airtable").trim().toLowerCase();
-
     // GET: health check only. Never writes anywhere, so browser or bot visits
-    // cost nothing. Shows which target is active.
+    // cost nothing.
     if (req.method === "GET") {
       return res.status(200).json({
         ok: true,
-        target,
-        airtableConfigured: Boolean(airtable.token && airtable.baseId && airtable.tableId),
+        target: "sheets",
         sheetsConfigured: Boolean(process.env.SHEETS_WEBHOOK_URL && process.env.SHEETS_SECRET)
       });
     }
@@ -97,32 +89,10 @@ export function makeLogHandler({ baseEnv, tableEnv, submissionMax }) {
       // Only older app versions still send the text itself.
       if (fields["Submission"]) record["Submission"] = String(fields["Submission"]).slice(0, submissionMax);
 
-      const written = [];
-      if (target === "sheets") {
-        try {
-          await writeSheets(record);
-          written.push("sheets");
-        } catch (e) {
-          console.error("Sheets write failed, falling back to Airtable:", e.message);
-          await writeAirtable(airtable, record);
-          written.push("airtable-fallback");
-        }
-      } else if (target === "both") {
-        const results = await Promise.allSettled([writeSheets(record), writeAirtable(airtable, record)]);
-        if (results[0].status === "fulfilled") written.push("sheets");
-        else console.error("Sheets write failed:", results[0].reason && results[0].reason.message);
-        if (results[1].status === "fulfilled") written.push("airtable");
-        else console.error("Airtable write failed:", results[1].reason && results[1].reason.message);
-        if (!written.length) throw new Error("Both Sheets and Airtable writes failed");
-      } else {
-        await writeAirtable(airtable, record);
-        written.push("airtable");
-      }
-      return res.status(200).json({ ok: true, written });
+      await writeWithRetry(record);
+      return res.status(200).json({ ok: true, written: ["sheets"] });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
   };
 }
-
-export { FIELDS };
